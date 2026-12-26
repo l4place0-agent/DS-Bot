@@ -9,6 +9,7 @@
 // from the CDN and decrypt with their AES key. A refused send is permanent
 // with the platform's reason. Protocol ported from dsh-im (MIT, see NOTICE).
 import { createDecipheriv, randomBytes } from 'node:crypto'
+import { chunkMarkdown } from '../format.js'
 
 const QR_BASE = 'https://ilinkai.weixin.qq.com/'
 const BOT_TYPE = '3'
@@ -158,7 +159,7 @@ export default {
 
     return {
       send: async (chat, { text }) => {
-        const chunks = chunk(String(text ?? ''), TEXT_LIMIT)
+        const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT)
         const contextToken = contextTokens()[chat.key]
         let messageId
         for (const chunkText of chunks) {
@@ -193,25 +194,6 @@ export default {
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
-
-// Text chunks: paragraphs/lines first, a hard cut at the limit otherwise.
-const chunk = (text, limit) => {
-  const chunks = []
-  let rest = String(text)
-  while (rest !== '') {
-    if (rest.length <= limit) { chunks.push(rest); break }
-    let at = limit
-    const newline = rest.lastIndexOf('\n', at)
-    if (newline > limit / 2) at = newline
-    else {
-      const space = rest.lastIndexOf(' ', at)
-      if (space > limit / 2) at = space
-    }
-    chunks.push(rest.slice(0, at))
-    rest = rest.slice(at).replace(/^\s+/, '')
-  }
-  return chunks
-}
 
 async function request(env, baseUrl, token, endpoint, body, timeoutMs = POLL_TIMEOUT_MS) {
   const controller = new AbortController()

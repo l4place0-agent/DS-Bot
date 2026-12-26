@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { chunkTelegram, toPlain, toTelegramHtml } from '../src/host/im/format.js'
+import { chunkMarkdown, chunkTelegram, toPlain, toTelegramHtml } from '../src/host/im/format.js'
 
 test('Markdown becomes Telegram HTML', () => {
   assert.equal(toTelegramHtml('**bold** and _ital_'), '<b>bold</b> and <i>ital</i>')
@@ -35,4 +35,39 @@ test('an oversized line is hard cut and stays under the limit', () => {
   const chunks = chunkTelegram('y'.repeat(9000), 4096)
   assert.equal(chunks.length, 3)
   for (const chunk of chunks) assert.ok(chunk.html.length <= 4096)
+})
+
+test('UTF-16 limits preserve supplementary characters, spaces and line breaks', () => {
+  for (const limit of [1800, 2000]) {
+    for (const text of ['a'.repeat(limit - 1) + '🙂b', '🙂'.repeat(limit), ('x  y\n   z').repeat(600)]) {
+      const chunks = chunkMarkdown(text, limit)
+      assert.ok(chunks.every(chunk => chunk.length <= limit && chunk.isWellFormed()))
+      assert.equal(chunks.map(part => Buffer.from(part).toString()).join(''), text)
+    }
+  }
+  assert.throws(() => chunkMarkdown('🙂', 1), RangeError)
+})
+
+test('escaped code fences reserve full marker and entity lengths', () => {
+  for (const lang of ['js', 'x'.repeat(300)]) {
+    const body = '&<>🙂\n'.repeat(300)
+    const chunks = chunkTelegram('```' + lang + '\n' + body + '\n```', 82)
+    assert.equal(chunks.map(c => c.text).join(''), body)
+    for (const { html, text } of chunks) {
+      assert.ok(html.length <= 82 && html.isWellFormed())
+      const encoded = text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+      assert.ok(html.startsWith('<pre><code'))
+      assert.ok(html.endsWith('>' + encoded + '</code></pre>'))
+    }
+  }
+})
+
+test('an oversized inline span degrades to intact entities and equivalent plain text', () => {
+  const text = '&🙂'.repeat(900)
+  const chunks = chunkTelegram('**' + text + '**', 99)
+  assert.equal(chunks.map(part => part.text).join(''), text)
+  for (const part of chunks) {
+    assert.ok(part.html.length <= 99)
+    assert.equal(part.html, part.text.replaceAll('&', '&amp;'))
+  }
 })

@@ -77,88 +77,88 @@ export function toPlain(markdown) {
   return blocks(markdown).map(renderPlain).join('\n')
 }
 
-const points = text => Array.from(text).length
-
-// Split a block that alone exceeds the limit: text at line boundaries (a line that
-// is still too long is cut where it lands — Telegram answers it as plain text), a
-// code fence into several fenced blocks.
-function forceCut(block, limit) {
-  if (block.kind !== 'code') {
-    const chunks = []
-    let html = ''
-    let text = ''
-    const flush = () => {
-      if (html === '') return
-      chunks.push({ html, text })
+// Count serialized UTF-16 units, but consume whole Unicode characters. Encode
+// after choosing a character so an HTML entity can never straddle two sends.
+function escapedChunks(value, limit, open = '', close = '') {
+  const room = limit - open.length - close.length
+  const chunks = []
+  let html = ''
+  let text = ''
+  for (const char of value) {
+    const encoded = escapeHtml(char)
+    if (encoded.length > room) throw new RangeError('Limit cannot fit one encoded character')
+    if (html.length + encoded.length > room) {
+      chunks.push({ html: open + html + close, text })
       html = ''
       text = ''
     }
-    for (const line of block.lines) {
-      const lineHtml = inlineHtml(line)
-      const candidate = html === '' ? lineHtml : `${html}\n${lineHtml}`
-      if (points(candidate) <= limit) {
-        html = candidate
-        text = text === '' ? inlinePlain(line) : `${text}\n${inlinePlain(line)}`
-        continue
-      }
-      flush()
-      // A single line over the limit is cut on its rendered text.
-      let rest = lineHtml
-      let restPlain = inlinePlain(line)
-      while (points(rest) > limit) {
-        const part = Array.from(rest).slice(0, limit).join('')
-        const plainPart = Array.from(restPlain).slice(0, limit).join('')
-        chunks.push({ html: part, text: plainPart })
-        rest = Array.from(rest).slice(limit).join('')
-        restPlain = Array.from(restPlain).slice(limit).join('')
-      }
-      html = rest
-      text = restPlain
-    }
-    flush()
-    return chunks
+    html += encoded
+    text += char
   }
-  const chunks = []
-  const open = `<pre><code${block.lang ? ` class="language-${escapeHtml(block.lang)}"` : ''}>`
-  const close = '</code></pre>'
-  let body = block.lines.join('\n')
-  const room = limit - points(open) - points(close)
-  while (body !== '') {
-    let at = Math.min(points(body), Math.max(1, room))
-    const chars = Array.from(body)
-    const newline = body.lastIndexOf('\n', at)
-    if (newline > room / 2) at = newline
-    const part = chars.slice(0, at).join('')
-    chunks.push({ html: `${open}${escapeHtml(part)}${close}`, text: part })
-    body = chars.slice(at).join('').replace(/^\n/, '')
-  }
+  if (text) chunks.push({ html: open + html + close, text })
   return chunks
 }
 
-// Chunks of one Markdown message, each under `limit` rendered characters. Block
-// boundaries are kept where possible; a fence is only split when it alone is too big.
-// Plain markdown chunks at a byte-pair limit: paragraphs and lines first, a
-// hard cut at the limit for one over-long run. For platforms that take
-// markdown as-is (Discord, QQ, WeCom, DingTalk, Slack has its own converter).
+function forceCut(block, limit) {
+  if (block.kind === 'code') {
+    const body = block.lines.join('\n')
+    const close = '</code></pre>'
+    let open = `<pre><code${block.lang ? ` class="language-${escapeHtml(block.lang)}"` : ''}>`
+    // Keep room for the longest escape, even with an oversized language label.
+    if (open.length + close.length + 5 > limit) open = '<pre><code>'
+    if (open.length + close.length + 5 > limit) return escapedChunks(body, limit)
+    return escapedChunks(body, limit, open, close)
+  }
+  const chunks = []
+  let html = ''
+  let text = ''
+  const flush = () => {
+    if (html) chunks.push({ html, text })
+    html = ''
+    text = ''
+  }
+  for (const line of block.lines) {
+    const formatted = inlineHtml(line)
+    const plain = inlinePlain(line)
+    if (html && html.length + 1 + formatted.length > limit) flush()
+    if (formatted.length > limit) {
+      // Degrade only the oversized line. Cutting rendered HTML breaks tags
+      // and makes the corresponding plain-text fallback diverge.
+      chunks.push(...escapedChunks(plain, limit))
+    } else {
+      html = html ? html + '\n' + formatted : formatted
+      text = text ? text + '\n' + plain : plain
+    }
+  }
+  flush()
+  return chunks
+}
+
+// Prefer a nearby line/word boundary. Keep the separator so joining the
+// chunks recovers the original text including code indentation.
 export function chunkMarkdown(markdown, limit) {
+  if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Invalid message limit')
   const chunks = []
   let rest = String(markdown ?? '')
-  while (rest !== '') {
-    if (points(rest) <= limit) { chunks.push(rest); break }
+  while (rest.length > limit) {
     let at = limit
-    const newline = rest.lastIndexOf('\n', at)
-    if (newline > limit / 2) at = newline
+    const newline = rest.lastIndexOf('\n', limit - 1)
+    if (newline > limit / 2) at = newline + 1
     else {
-      const space = rest.lastIndexOf(' ', at)
-      if (space > limit / 2) at = space
+      const space = rest.lastIndexOf(' ', limit - 1)
+      if (space > limit / 2) at = space + 1
     }
+    if (rest.charCodeAt(at - 1) >= 0xd800 && rest.charCodeAt(at - 1) <= 0xdbff) at--
+    if (at === 0) throw new RangeError('Limit cannot fit one character')
     chunks.push(rest.slice(0, at))
-    rest = rest.slice(at).replace(/^\s+/, '')
+    rest = rest.slice(at)
   }
+  if (rest) chunks.push(rest)
   return chunks
 }
 
 export function chunkTelegram(markdown, limit = 4096) {
+  if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Invalid message limit')
   const chunks = []
   let html = ''
   let text = ''
@@ -172,13 +172,13 @@ export function chunkTelegram(markdown, limit = 4096) {
     const blockHtml = renderHtml(block)
     const blockText = renderPlain(block)
     const candidate = html === '' ? blockHtml : `${html}\n${blockHtml}`
-    if (points(candidate) <= limit) {
+    if (candidate.length <= limit) {
       html = candidate
       text = text === '' ? blockText : `${text}\n${blockText}`
       continue
     }
     flush()
-    if (points(blockHtml) <= limit) {
+    if (blockHtml.length <= limit) {
       html = blockHtml
       text = blockText
       continue
