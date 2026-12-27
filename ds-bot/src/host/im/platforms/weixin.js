@@ -159,7 +159,7 @@ export default {
 
     return {
       send: async (chat, { text }) => {
-        const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT)
+        const chunks = chunkMarkdown(text, TEXT_LIMIT)
         const contextToken = contextTokens()[chat.key]
         let messageId
         for (const chunkText of chunks) {

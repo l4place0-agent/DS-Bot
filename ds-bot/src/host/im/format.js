@@ -51,7 +51,7 @@ function blocks(markdown) {
       flush()
       const close = lines.slice(at + 1).findIndex(item => /^```\s*$/.test(item))
       const body = close === -1 ? lines.slice(at + 1) : lines.slice(at + 1, at + 1 + close)
-      out.push({ kind: 'code', lang: fence[1] ?? '', lines: body, open: true })
+      out.push({ kind: 'code', lang: fence[1], lines: body })
       at += 1 + (close === -1 ? body.length : close + 1)
       continue
     }
